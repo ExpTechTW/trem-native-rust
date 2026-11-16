@@ -1,6 +1,6 @@
 //! The wire format of ExpTech's SSE streams (features/data/dataHttp.ts): blocks of
-//! `event:` and `data:` lines, `:` comments, and the trem stream's compressed payloads.
-//! Keeping a connection open is each app's own.
+//! `event:` and `data:` lines, `:` comments, and the compressed payloads of the trem
+//! entry and the mixed one (`/api/v1/sse`). Keeping a connection open is each app's own.
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Frame {
@@ -67,8 +67,9 @@ impl FrameReader {
     }
 }
 
-/// An SSE data field of the trem stream: base64 of gzip of the payload. A field that
-/// is not comes back as is.
+/// An SSE data field of a compressed stream: base64 of one gzip member of the payload,
+/// as every data event of the trem and mixed entries is. A field that is not (the `info`
+/// greeting, `close`, a stream sent plain) comes back as is.
 pub fn decode_payload(data: &str) -> String {
     use base64::Engine;
     use std::io::Read;
@@ -116,6 +117,51 @@ mod tests {
     #[test]
     fn a_field_with_no_space_after_the_colon_is_read_too() {
         assert_eq!(parse_frame("data:x").data, "x");
+    }
+
+    /// The mixed entry: the server's retry hint, a greeting in plain JSON, data events
+    /// named by topic, each its own gzip member in base64, and heartbeats as comments.
+    #[test]
+    fn the_mixed_entry_reads_frame_by_frame() {
+        use base64::Engine;
+        use std::io::Write;
+        let gz = |text: &str| {
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+            gz.write_all(text.as_bytes()).expect("gzip into memory");
+            base64::engine::general_purpose::STANDARD.encode(gz.finish().expect("gzip into memory"))
+        };
+        let greeting = r#"{"location":"lb-test","topics":["trem.rts.v1","eq.report.v1"]}"#;
+        let report = r#"{"reason":0,"data":{"id":"x"}}"#;
+        let body = format!(
+            "retry: 3000\n\nevent: info\ndata: {greeting}\n\nevent: eq.report.v1\ndata: {}\n\n\
+             : ping 1790619700\n\nevent: close\ndata: bye\n\n",
+            gz(report)
+        );
+        let mut reader = FrameReader::default();
+        let mut frames = Vec::new();
+        for chunk in body.as_bytes().chunks(5) {
+            reader.push(chunk, &mut frames);
+        }
+        let read: Vec<_> = frames
+            .iter()
+            .map(|f| {
+                (
+                    f.event.as_deref(),
+                    decode_payload(&f.data),
+                    f.comment.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            read,
+            [
+                (None, String::new(), None),
+                (Some("info"), greeting.to_string(), None),
+                (Some("eq.report.v1"), report.to_string(), None),
+                (None, String::new(), Some("ping 1790619700")),
+                (Some("close"), "bye".to_string(), None),
+            ]
+        );
     }
 
     #[test]
