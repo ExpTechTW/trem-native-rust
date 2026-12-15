@@ -75,6 +75,9 @@ tray-icon = { version = "0.24", default-features = false, optional = true }
 tts = { version = "0.26", default-features = false, optional = true }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "dx12", "gles"] }
 windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"], optional = true }
+# copy_text through Win32 (platform/lifecycle/windows_clipboard.rs), not `clip`. 0.61 is
+# the version tokio, mio and tray-icon already build.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 ksni = { version = "0.3", default-features = false, features = ["blocking", "tokio"], optional = true }

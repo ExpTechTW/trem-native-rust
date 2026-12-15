@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(target_os = "windows")]
+mod windows_clipboard;
+
 /// The single-instance lock: a loopback port. A port is what every platform can do
 /// without a native lock; another program on it means no lock, and the app runs anyway.
 /// Each app needs its own port, or two of them would take each other for themselves.
@@ -345,41 +348,89 @@ pub fn system_description() -> String {
 }
 
 /// Put text on the clipboard with what the system has for it.
+///
+/// Win32 on Windows: `clip` is a console program, which opens a console window from a
+/// GUI app, and it reads its input in the console's code page, not UTF-8.
+#[cfg(target_os = "windows")]
 pub fn copy_text(text: &str) -> Result<(), String> {
-    use std::process::{Command, Stdio};
+    windows_clipboard::write(text)
+}
+
+/// Put text on the clipboard with what the system has for it.
+///
+/// pbcopy on macOS, told its input is UTF-8. Elsewhere the first of wl-copy, xclip and
+/// xsel that takes the text: wl-copy is installed on many X11 desktops too, where it
+/// fails, so a tool that fails passes the text on to the next.
+#[cfg(not(target_os = "windows"))]
+pub fn copy_text(text: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let candidates: &[(&str, &[&str])] = &[("pbcopy", &[])];
-    #[cfg(target_os = "windows")]
-    let candidates: &[(&str, &[&str])] = &[("clip", &[])];
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(not(target_os = "macos"))]
     let candidates: &[(&str, &[&str])] = &[
         ("wl-copy", &[]),
         ("xclip", &["-selection", "clipboard"]),
         ("xsel", &["--clipboard", "--input"]),
     ];
+    copy_with(candidates, |program, args| {
+        pipe_to(tool(program, args), text)
+    })
+}
+
+/// pbcopy reads its input in the locale's encoding. An app started from the Finder has
+/// no LANG, and UTF-8 is then read as Mac Roman: 中文 comes out as mojibake.
+#[cfg(target_os = "macos")]
+const CLIPBOARD_LOCALE: &[(&str, &str)] = &[("LC_ALL", "en_US.UTF-8")];
+/// The Linux tools pass bytes through, and a locale named here may not be installed.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+const CLIPBOARD_LOCALE: &[(&str, &str)] = &[];
+
+/// Try each tool with `run` until one takes the text. One that is missing or fails
+/// passes it on; the last failure is the error.
+#[cfg(not(target_os = "windows"))]
+fn copy_with(
+    candidates: &[(&str, &[&str])],
+    mut run: impl FnMut(&str, &[&str]) -> Result<(), String>,
+) -> Result<(), String> {
     let mut last = "沒有可用的剪貼簿工具".to_string();
     for (program, args) in candidates {
-        match Command::new(program)
-            .args(*args)
-            .stdin(Stdio::piped())
-            .spawn()
-        {
-            Ok(mut child) => {
-                if let Some(stdin) = child.stdin.as_mut() {
-                    stdin
-                        .write_all(text.as_bytes())
-                        .map_err(|e| e.to_string())?;
-                }
-                drop(child.stdin.take());
-                return child
-                    .wait()
-                    .map_err(|e| e.to_string())
-                    .and_then(|s| s.success().then_some(()).ok_or_else(|| s.to_string()));
-            }
-            Err(err) => last = err.to_string(),
+        match run(program, args) {
+            Ok(()) => return Ok(()),
+            Err(err) => last = format!("{program}：{err}"),
         }
     }
     Err(last)
+}
+
+/// One tool's command: its arguments, the locale it reads its input in, a pipe for it.
+#[cfg(not(target_os = "windows"))]
+fn tool(program: &str, args: &[&str]) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command
+        .args(args)
+        .envs(CLIPBOARD_LOCALE.iter().copied())
+        .stdin(std::process::Stdio::piped());
+    command
+}
+
+/// Start `command`, write `text` to its stdin, close it, and wait for the tool.
+#[cfg(not(target_os = "windows"))]
+fn pipe_to(mut command: std::process::Command, text: &str) -> Result<(), String> {
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    // stdin is dropped at the end of the closure: that closes it, the end of the text.
+    let written = child
+        .stdin
+        .take()
+        .map(|mut stdin| stdin.write_all(text.as_bytes()));
+    // Waited for even when the write failed. A tool that exits at once (wl-copy with no
+    // Wayland) breaks the pipe, and a child never waited for stays a zombie.
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(status.to_string());
+    }
+    match written {
+        Some(Err(e)) => Err(e.to_string()),
+        _ => Ok(()),
+    }
 }
 
 /// macOS: the Dock icon follows the main window. Closed to the tray, it has none.
@@ -475,6 +526,68 @@ pub fn return_free_memory() {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The clipboard tests start no process. A child started while another test opens a
+    // socket can inherit it on macOS (no SOCK_CLOEXEC there, so the flag is set a moment
+    // after the socket exists) and hold the instance tests' port.
+    #[cfg(not(target_os = "windows"))]
+    const LINUX_TOOLS: &[(&str, &[&str])] = &[
+        ("wl-copy", &[]),
+        ("xclip", &["-selection", "clipboard"]),
+        ("xsel", &["--clipboard", "--input"]),
+    ];
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn copy_passes_a_missing_or_failing_tool_on_to_the_next() {
+        let mut tried = Vec::new();
+        let copied = copy_with(LINUX_TOOLS, |program, _| {
+            tried.push(program.to_string());
+            match program {
+                // An X11 desktop with wl-clipboard installed.
+                "wl-copy" => Err("exit status: 1".into()),
+                "xclip" => Err("No such file or directory (os error 2)".into()),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(copied, Ok(()));
+        assert_eq!(tried, ["wl-copy", "xclip", "xsel"]);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn copy_stops_at_the_first_tool_that_takes_it() {
+        let mut tried = Vec::new();
+        let copied = copy_with(LINUX_TOOLS, |program, _| {
+            tried.push(program.to_string());
+            Ok(())
+        });
+        assert_eq!(copied, Ok(()));
+        assert_eq!(tried, ["wl-copy"]);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn copy_reports_the_last_tool_that_failed() {
+        let copied = copy_with(LINUX_TOOLS, |program, _| Err(format!("{program} failed")));
+        assert_eq!(copied, Err("xsel：xsel failed".to_string()));
+        assert_eq!(
+            copy_with(&[], |_, _| Ok(())),
+            Err("沒有可用的剪貼簿工具".to_string())
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pbcopy_is_told_its_input_is_utf8() {
+        use std::ffi::OsStr;
+        let command = tool("pbcopy", &[]);
+        let envs: Vec<_> = command.get_envs().collect();
+        assert!(
+            envs.contains(&(OsStr::new("LC_ALL"), Some(OsStr::new("en_US.UTF-8")))),
+            "{envs:?}"
+        );
+    }
 
     #[test]
     fn a_second_launch_is_answered_only_by_its_own_hello() {
