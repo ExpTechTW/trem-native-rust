@@ -15,7 +15,7 @@
 //! single-threaded onnxruntime runs it — f32 throughout, tree leaves summed in
 //! tree order with the base value last, no fused multiply-adds, and `Exp` as
 //! MLAS's kernel — except `Log`, which is the correctly rounded f32 log where
-//! onnxruntime's depends on batch size and CPU (see [`log_f32`]). PGA and PGV
+//! onnxruntime's depends on batch size and CPU (see `log_f32` below). PGA and PGV
 //! are bit-identical to the reference in testdata/ml_intensity_golden.json
 //! (trees and Exp from onnxruntime, the rest exactly rounded; shared with
 //! TREM-Lite, rts-server-go and DPIP) and within a few dozen ulp (~2e-6) of
