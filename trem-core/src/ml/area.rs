@@ -1,5 +1,5 @@
 //! EEW predicted intensity per town — the hot path that runs over every Taiwan
-//! town (368) on each EEW update. The level comes from the ML model v1
+//! town (368) on each EEW update. The level comes from the ML model v2
 //! ([`super`]); this file owns the town table and the hypocentral
 //! distance the frontend also receives.
 //!
@@ -138,7 +138,7 @@ fn area_intensity<'m>(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_model;
+    use super::super::{pga_class, pgv_class, test_model};
     use super::*;
 
     #[test]
@@ -189,7 +189,9 @@ mod tests {
     }
 
     /// The whole town table against onnxruntime's levels for the same events,
-    /// through region.bin rather than the golden file's own coordinates.
+    /// through region.bin rather than the golden file's own coordinates. The
+    /// reference levels are the higher class; the town's level is the same PGA
+    /// and PGV by the official rule.
     #[test]
     fn town_levels_match_onnxruntime() {
         #[derive(serde::Deserialize)]
@@ -207,12 +209,20 @@ mod tests {
         let g: Golden =
             serde_json::from_str(include_str!("../../testdata/ml_intensity_golden.json")).unwrap();
         assert!(!g.fields.is_empty());
+        let model = test_model().unwrap();
         for f in g.fields {
             let r = area_intensity(test_model, f.lat, f.lon, f.depth, f.mag).unwrap();
             assert_eq!(r.area.len(), f.levels.len());
-            for (code, want) in f.levels {
-                let got = r.area[&code.parse::<i64>().unwrap()].level;
-                assert_eq!(got, want, "M{} town {code}", f.mag);
+            let rows: Vec<Row> = towns()
+                .iter()
+                .map(|t| features(f.mag, f.depth, f.lat, f.lon, t.lat_deg, t.lon_deg))
+                .collect();
+            let (pga, pgv) = model.predict(&rows);
+            for (i, t) in towns().iter().enumerate() {
+                let want = f.levels[&t.code.to_string()];
+                let higher = pga_class(pga[i]).max(pgv_class(pgv[i]));
+                assert_eq!(higher, want, "M{} town {}", f.mag, t.code);
+                assert_eq!(r.area[&t.code].level, level(pga[i], pgv[i]));
             }
         }
     }

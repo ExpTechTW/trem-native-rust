@@ -5,8 +5,8 @@
 //! The model is a physics formula (near-source saturation, magnitude-dependent
 //! spreading, anelastic and depth terms) plus four gradient-boosted tree
 //! ensembles (XGBoost + LightGBM for PGA and for PGV). From a 10-value
-//! feature row it predicts PGA (gal) and PGV (cm/s); the town's level is the
-//! higher of the two classified on CWA's bounds.
+//! feature row it predicts PGA (gal) and PGV (cm/s); the town's level follows
+//! CWA's official rule on its bounds (see [`level`]).
 //!
 //! The .onnx is read and executed here directly instead of through onnxruntime,
 //! so the app ships no native ML runtime on any platform. Where the file comes
@@ -77,15 +77,38 @@ pub fn features(mag: f64, depth: f64, ev_lat: f64, ev_lon: f64, t_lat: f64, t_lo
     ]
 }
 
-/// CWA level (0-9) for a predicted PGA and PGV: the higher classification.
-pub fn level(pga: f32, pgv: f32) -> u8 {
-    let classify =
-        |v: f32, bounds: &[f64; 9]| bounds.iter().filter(|&&b| f64::from(v) >= b).count();
-    classify(pga, &PGA_BOUNDS).max(classify(pgv, &PGV_BOUNDS)) as u8
+/// How many bounds `v` reaches, compared in f64 like the reference. NaN reaches none.
+fn classify(v: f32, bounds: &[f64; 9]) -> u8 {
+    bounds.iter().filter(|&&b| f64::from(v) >= b).count() as u8
 }
 
-/// A predicted PGA and PGV as a float intensity (trem-monitor's): each interpolated
-/// logarithmically between CWA's bounds, the higher taken.
+/// The class (0-9) a predicted PGA (gal) reaches on CWA's PGA bounds.
+pub fn pga_class(pga: f32) -> u8 {
+    classify(pga, &PGA_BOUNDS)
+}
+
+/// The class (0-9) a predicted PGV (cm/s) reaches on CWA's PGV bounds.
+pub fn pgv_class(pgv: f32) -> u8 {
+    classify(pgv, &PGV_BOUNDS)
+}
+
+/// CWA level (0-9) for a predicted PGA and PGV by CWA's official rule (as
+/// cwa-eew-web and dpip-server-go's alerts grade it): below 5弱 (80 gal) the PGA
+/// class alone; from there the PGV class, with 4 as the floor. Taking the higher of
+/// the two would make any 80 gal 5弱 however small the PGV, and the model gives
+/// that PGA for many small nearby earthquakes that CWA grades 4.
+pub fn level(pga: f32, pgv: f32) -> u8 {
+    let a = pga_class(pga);
+    if a < 5 {
+        a
+    } else {
+        pgv_class(pgv).max(4)
+    }
+}
+
+/// A predicted PGA and PGV as a float intensity (trem-monitor's), interpolated
+/// logarithmically between CWA's bounds by [`level`]'s rule: below 80 gal (5弱) the
+/// PGA alone, from there the PGV with level 4's lower end (3.5) as the floor.
 ///
 /// A value on a bound is that level's lower end, so
 /// [`crate::intensity::intensity_float_to_int`] gives back [`level`]'s level. It is for
@@ -100,7 +123,11 @@ pub fn intensity_float(pga: f32, pgv: f32) -> f64 {
         let t = (v / bounds[lo]).log10() / (bounds[hi] / bounds[lo]).log10();
         LEVEL_FLOOR[lo] + t * (LEVEL_FLOOR[hi] - LEVEL_FLOOR[lo])
     };
-    to_float(pga, &PGA_BOUNDS).max(to_float(pgv, &PGV_BOUNDS))
+    if pga_class(pga) < 5 {
+        to_float(pga, &PGA_BOUNDS)
+    } else {
+        to_float(pgv, &PGV_BOUNDS).max(LEVEL_FLOOR[3])
+    }
 }
 
 // ─── Minimal protobuf reader ────────────────────────────────────────────────
@@ -915,7 +942,13 @@ mod tests {
                 pgv[i],
                 c.pgv
             );
-            assert_eq!(level(pga[i], pgv[i]), c.level, "case {i}");
+            // The reference's level is the higher class, not `level`'s official
+            // rule: it checks the bounds.
+            assert_eq!(
+                pga_class(pga[i]).max(pgv_class(pgv[i])),
+                c.level,
+                "case {i}"
+            );
         }
     }
 
@@ -938,7 +971,13 @@ mod tests {
         }
         let (pga, pgv) = test_model().unwrap().predict(&rows);
         for (i, c) in g.cases.iter().enumerate() {
-            assert_eq!(level(pga[i], pgv[i]), c.level, "case {i}");
+            // The reference's level is the higher class, not `level`'s official
+            // rule: it checks the bounds.
+            assert_eq!(
+                pga_class(pga[i]).max(pgv_class(pgv[i])),
+                c.level,
+                "case {i}"
+            );
         }
     }
 
@@ -962,23 +1001,53 @@ mod tests {
     }
 
     #[test]
-    fn level_bounds() {
+    fn class_bounds() {
         // Reached AT the bound, compared in f64 like the reference: f32(5.7)
-        // rounds just below 5.7 and so stays level 3.
-        for (pga, pgv, want) in [
-            (0.0, 0.0, 0),
-            (0.8, 0.0, 1),
-            (0.0, 0.2, 1),
-            (25.0, 0.0, 4),
-            (0.0, 5.7, 3),
-            (0.0, 5.71, 4),
-            (80.0, 0.0, 5),
-            (0.0, 30.0, 6),
-            (250.0, 0.0, 7),
-            (0.0, 80.0, 8),
-            (800.0, 0.0, 9),
+        // rounds just below 5.7 and so stays class 3.
+        for (pga, want) in [
+            (0.0, 0),
+            (0.8, 1),
+            (25.0, 4),
+            (80.0, 5),
+            (250.0, 7),
+            (800.0, 9),
         ] {
+            assert_eq!(pga_class(pga), want, "pga_class({pga})");
+        }
+        for (pgv, want) in [(0.2, 1), (5.7, 3), (5.71, 4), (30.0, 6), (80.0, 8)] {
+            assert_eq!(pgv_class(pgv), want, "pgv_class({pgv})");
+        }
+    }
+
+    /// The official rule's edges.
+    const RULE_CASES: [(f32, f32, u8); 14] = [
+        (0.79, 0.69, 0),
+        (0.8, 0.0, 1),
+        (2.5, 50.0, 2), // below 5弱 the PGV is not read
+        (79.9, 100.0, 4),
+        (80.0, 1.0, 4), // 4 however small the PGV
+        (80.0, 14.9, 4),
+        (80.0, 15.0, 5),
+        (900.0, 29.9, 5), // a level-9 PGA does not lift it
+        (139.0, 49.9, 6),
+        (300.0, 79.9, 7),
+        (300.0, 80.0, 8),
+        (300.0, 140.0, 9),
+        (f32::NAN, 50.0, 0), // NaN reaches no bound
+        (100.0, f32::NAN, 4),
+    ];
+
+    /// The level, and the float intensity read back as a level, follow the rule.
+    #[test]
+    fn level_follows_cwa_rule() {
+        for (pga, pgv, want) in RULE_CASES {
             assert_eq!(level(pga, pgv), want, "level({pga}, {pgv})");
+            let f = intensity_float(pga, pgv);
+            assert_eq!(
+                crate::intensity::intensity_float_to_int(f),
+                i32::from(want),
+                "intensity_float({pga}, {pgv}) = {f}"
+            );
         }
     }
 
@@ -996,9 +1065,15 @@ mod tests {
                 "case {i}: PGA {pga} PGV {pgv} → {f}"
             );
         }
-        // Right on a bound is that level's lower end.
-        assert!((intensity_float(80.0, 0.0) - 4.5).abs() < 1e-9);
-        assert!((intensity_float(0.0, 30.0) - 5.0).abs() < 1e-9);
+        // Right on a bound is that level's lower end; 5弱 on PGA with too small a
+        // PGV stays at level 4's lower end.
+        assert!((intensity_float(80.0, 15.0) - 4.5).abs() < 1e-9);
+        assert!((intensity_float(140.0, 30.0) - 5.0).abs() < 1e-9);
+        assert!((intensity_float(80.0, 0.0) - 3.5).abs() < 1e-9);
+        assert!(
+            intensity_float(0.0, 30.0) < 0.5,
+            "below 5弱 the PGV is not read"
+        );
         assert!(intensity_float(0.0, 0.0) < 0.5);
     }
 }
