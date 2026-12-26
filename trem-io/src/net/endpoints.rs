@@ -172,6 +172,16 @@ pub struct Target {
     pub host: &'static str,
 }
 
+/// `url` sent to `target`'s host, or unchanged when there is no target.
+pub(super) fn at(url: &reqwest::Url, target: Option<Target>) -> reqwest::Url {
+    let mut url = url.clone();
+    if let Some(target) = target {
+        // A host from the endpoint table always parses.
+        let _ = url.set_host(Some(target.host));
+    }
+    url
+}
+
 pub struct Endpoints {
     pools: Mutex<Vec<Pool>>,
     client: reqwest::Client,
@@ -406,5 +416,18 @@ mod tests {
         assert!(e.route("api-1.exptech.dev").is_none());
         let node = e.node("static.lb-khh1.exptech.dev").unwrap();
         assert_eq!((node.pool, node.node), (1, 1));
+    }
+
+    #[test]
+    fn balanced_names_go_to_the_active_node_and_nothing_else_moves() {
+        let endpoints = Endpoints::new(reqwest::Client::new());
+        let url =
+            reqwest::Url::parse("https://api.core.exptech.dev/api/v2/eq/report?limit=150").unwrap();
+        assert_eq!(
+            at(&url, endpoints.route("api.core.exptech.dev")).as_str(),
+            "https://api.core-tnn1.exptech.dev/api/v2/eq/report?limit=150"
+        );
+        let other = reqwest::Url::parse("https://api-1.exptech.dev/api/v1/trem/station").unwrap();
+        assert_eq!(at(&other, endpoints.route("api-1.exptech.dev")), other);
     }
 }
