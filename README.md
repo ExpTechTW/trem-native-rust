@@ -2,7 +2,7 @@
 
 TREM 各個原生桌面 app（Rust + winit + wgpu，不用 WebView）共用的底層：TREM-Lite 的 native 版與 TREM Monitor 的 native 版都建立在這上面。
 
-這裡的程式碼最早是 TREM-Lite native 的一部分，從 [ExpTechTW/TREM-Lite](https://github.com/ExpTechTW/TREM-Lite) 的 `apps/native` 抽出來（`native/winit-wgpu` 分支，`43b2d23`）。這個 repo 的歷史從抽取開始，更早的歷史（為什麼這樣寫、踩過哪些坑）在 TREM-Lite 的 commit 與程式碼註解裡。
+程式碼最早從 [TREM-Lite](https://github.com/ExpTechTW/TREM-Lite) 的 `apps/native` 抽出來（`native/winit-wgpu` 分支，`43b2d23`），更早的歷史在那邊的 commit 裡。
 
 ## Crate
 
@@ -13,6 +13,22 @@ TREM 各個原生桌面 app（Rust + winit + wgpu，不用 WebView）共用的�
 | `trem-gfx` | 畫面與它周圍的系統：GPU device、文字、UI 與通用元件、向量地圖（相機、圖磚、map pass 的 pipeline 與 draw 基本操作、sprite）、視窗、平台層、金檔測試工具。重新匯出 `wgpu` 與 `winit` | `dem`：地形陰影<br>`tray`、`autostart`、`notify`、`speech`：系統匣、開機啟動、通知、語音<br>`awake`：隱藏時不降速<br>`testing`：金檔工具與地圖的虛擬時鐘 |
 
 相依方向：`trem-core` ← `trem-io` ← `trem-gfx`。不需要畫面的程式（例如 app 的後端）只依賴前兩個。
+
+### 要改的東西在哪裡
+
+每個檔案開頭的註解說明它的職責，這裡只列入口。
+
+| 位置 | 內容 |
+|---|---|
+| `trem-core/src/ml` | 強度模型（`mod.rs`）與各鄉鎮預估（`area.rs`） |
+| `trem-core/src/region.rs`、`travel_time.rs`、`bindata.rs` | 內嵌資料表與解碼。原始檔在 `trem-core/assets/data` |
+| `trem-io/src/net/http` | HTTP 代理：流程在 `proxy.rs`，重試與冷卻在 `retry.rs`，新鮮度在 `freshness.rs` |
+| `trem-io/src/net/cache`、`endpoints.rs` | SQLite 快取（多個讀取端、一個寫入執行緒）、選擇區域節點 |
+| `trem-io/src/logging` | 日誌檔、過期清理、瀏覽器版的 console |
+| `trem-gfx/src/render` | GPU device、UI 與地圖的繪製；文字引擎在 `text/`，地圖的 pipeline 在 `map_pass/` |
+| `trem-gfx/src/map` | 相機、圖磚的下載與切割（`tiles/`）、地形陰影、指標操作 |
+| `trem-gfx/src/ui` | 立即模式 UI：樣式、裁切、輸入、繪製、圖示 |
+| `trem-gfx/src/platform` | 各系統的差異：單一實例、開機啟動、剪貼簿、系統匣、通知、語音。瀏覽器版在 `web/` |
 
 ## 規則
 
@@ -47,20 +63,43 @@ trem-io   = { path = "../trem-native-rust/trem-io" }
 trem-gfx  = { path = "../trem-native-rust/trem-gfx" }
 ```
 
-lib 的改動 push 之後，app 把 `rev` 升上來，再用 `cargo update -p trem-gfx` 更新 lock。不要提交 patch 狀態下的 `Cargo.lock`。
+lib 的改動 push 之後，把 app 裡三個 crate 的 `rev` 一起升上來，關掉 patch 再建置一次，讓 `Cargo.lock` 跟著更新。不要提交 patch 狀態下的 `Cargo.lock`。
 
 改 lib 時，兩個 app 的測試也要跑：它們的金檔（畫面、事件軌跡）才是 lib 行為的最終規格。
 
 ## 開發
 
+CI 在 Linux、macOS、Windows 跑測試，並檢查以下各項。CI 固定用 Rust 1.96.0，版本不同時 clippy 的警告可能不一樣：
+
 ```sh
+cargo fmt --all --check
 cargo test --workspace --all-features
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo clippy --workspace --target wasm32-unknown-unknown -- -D warnings
 RUSTDOCFLAGS='-D warnings' cargo doc --workspace --no-deps --all-features
 ```
 
-Linux 需要 D-Bus、speech-dispatcher 與 fontconfig 的開發套件，以及 clang。
+第一次檢查 wasm 前先執行 `rustup target add wasm32-unknown-unknown`。Linux 另外需要：
+
+```sh
+sudo apt-get install libspeechd-dev libdbus-1-dev libfontconfig1-dev clang fonts-noto-cjk fonts-noto-core
+```
+
+### 內嵌資料
+
+改了 `trem-core/assets/data/*.json` 就要重新產生 `.bin`，並一起提交；兩者不一致時測試會失敗：
+
+```sh
+UPDATE_GOLDEN=1 cargo test -p trem-core encoded_data
+```
+
+### 環境變數
+
+| 變數 | 作用 |
+|---|---|
+| `UPDATE_GOLDEN=1` | 改寫金檔，不做比對。改寫後要看過 diff 再提交 |
+| `TREM_SKIP_PICTURES=1` | 跳過畫面比對。畫面只在 macOS 上比對，CI 也會跳過 |
+| `TREM_FIXTURE_DIR=<目錄>` | HTTP 層只讀這個目錄的檔案，完全不連網。檔名規則見 `trem-io/src/net/fixture.rs` |
 
 ## 授權
 
