@@ -113,7 +113,7 @@ pub struct Tray {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub struct LinuxTray {
+struct LinuxTray {
     on_command: OnCommand,
     config: TrayConfig,
     icon: Vec<ksni::Icon>,

@@ -57,7 +57,7 @@ use readers::ReaderPool;
 use writer::WriteOp;
 
 /// Hard ceiling for the sum of `bytes` (i.e. gzip'd body sizes) in the table.
-pub const MAX_BYTES: i64 = 250 * 1024 * 1024;
+const MAX_BYTES: i64 = 250 * 1024 * 1024;
 
 /// Total SQLite page cache across every connection, in KiB.
 ///
@@ -135,7 +135,7 @@ impl StoredResponse {
     }
 }
 
-pub fn gzip(body: &[u8]) -> Vec<u8> {
+fn gzip(body: &[u8]) -> Vec<u8> {
     let mut enc = GzEncoder::new(Vec::new(), Compression::best());
     // Writing to a Vec cannot fail; a poisoned encoder would still finish.
     let _ = enc.write_all(body);

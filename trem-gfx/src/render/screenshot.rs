@@ -6,7 +6,7 @@ use super::gpu::{Gpu, OFFSCREEN_FORMAT};
 
 const MAX_SIDE: f32 = 8192.0;
 
-pub fn physical_size(logical_w: f32, logical_h: f32, scale: f32) -> Result<(u32, u32), String> {
+fn physical_size(logical_w: f32, logical_h: f32, scale: f32) -> Result<(u32, u32), String> {
     if !(logical_w.is_finite() && logical_h.is_finite() && scale.is_finite()) || scale <= 0.0 {
         return Err("截圖尺寸不正確".to_string());
     }
