@@ -3,6 +3,7 @@
 
 mod gpu;
 pub mod map_pass;
+mod pipeline;
 // A browser cannot wait for a readback.
 #[cfg(not(target_arch = "wasm32"))]
 mod screenshot;

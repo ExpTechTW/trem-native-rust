@@ -2,6 +2,7 @@
 //! images sample a texture. The instance buffer grows and is reused.
 
 use super::gpu::Gpu;
+use super::pipeline::{self, pipeline, PipelineSpec};
 
 const INSTANCE_FLOATS: usize = 56;
 const INSTANCE_BYTES: u64 = (INSTANCE_FLOATS * 4) as u64;
@@ -192,31 +193,25 @@ impl UiPass {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let rect_pipeline = pipeline(gpu, &shader, &rect_layout, format, "vs_main", "fs_rect");
-        let line_pipeline = pipeline(gpu, &shader, &rect_layout, format, "vs_line", "fs_line");
-        let text_pipeline = pipeline(gpu, &shader, &textured_layout, format, "vs_main", "fs_text");
-        let image_pipeline = pipeline(
-            gpu,
-            &shader,
-            &textured_layout,
-            format,
-            "vs_main",
-            "fs_image",
-        );
-        // A browser cannot wait here: its answer arrives later, and is logged.
-        #[cfg(target_arch = "wasm32")]
-        {
-            let popped = scope.pop();
-            trem_io::exec::spawn(async move {
-                if let Some(err) = popped.await {
-                    log::error!(target: "window", "UI pipeline 建立失敗：{err}");
-                }
-            });
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(err) = pollster::block_on(scope.pop()) {
-            return Err(format!("UI pipeline 建立失敗：{err}"));
-        }
+        let make = |vs, fs, layout| {
+            pipeline(
+                gpu,
+                &shader,
+                format,
+                PipelineSpec {
+                    label: fs,
+                    vs,
+                    fs,
+                    layout,
+                    buffers: &[],
+                },
+            )
+        };
+        let rect_pipeline = make("vs_main", "fs_rect", &rect_layout);
+        let line_pipeline = make("vs_line", "fs_line", &rect_layout);
+        let text_pipeline = make("vs_main", "fs_text", &textured_layout);
+        let image_pipeline = make("vs_main", "fs_image", &textured_layout);
+        pipeline::check(scope, "UI", "window")?;
 
         let uniform = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ui-uniform"),
@@ -575,40 +570,4 @@ fn group0_bind(
             },
         ],
     })
-}
-
-fn pipeline(
-    gpu: &Gpu,
-    shader: &wgpu::ShaderModule,
-    layout: &wgpu::PipelineLayout,
-    format: wgpu::TextureFormat,
-    vertex: &str,
-    fragment: &str,
-) -> wgpu::RenderPipeline {
-    gpu.device
-        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(fragment),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some(vertex),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some(fragment),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
 }
