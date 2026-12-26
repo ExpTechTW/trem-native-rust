@@ -19,7 +19,7 @@ TREM 各個原生桌面 app（Rust + winit + wgpu，不用 WebView）共用的�
 - **lib 不認得任何 app**：名稱、識別碼、單一實例的 port、URL、字型、顏色、圖層順序都由 app 傳入（`Paths::new`、`ProxyConfig`、`LogConfig`、`FontConfig`、`MapConfig`、`InstanceConfig`、`TrayConfig`……）。地圖只提供基本操作，圖層順序由各 app 的 `Overlay` 實作自己組。
 - **給 app 測試用的東西不能用 `#[cfg(test)]`**：app 跑測試時，lib 的 `cfg(test)` 不成立。要用 `testing` feature，由 app 在 `[dev-dependencies]` 打開。
 - **`env!` 在 lib 裡讀到的是 lib 自己的值**：版本、`CARGO_MANIFEST_DIR` 都是 lib 的。要用 app 的值，就由 app 傳進來（例如 User-Agent）。
-- **log target**：模組路徑維持 `render::`、`map::`、`ui::`、`net::` 等。app 的 `LogConfig.own_crates` 要列出 `trem_core`、`trem_io`、`trem_gfx`，否則它們的 debug log 會消失，target 也不會縮短。
+- **log target**：模組路徑維持 `render::`、`map::`、`ui::`、`net::` 等。app 的 `LogConfig.own_crates` 要列出 `trem_core`、`trem_io`、`trem_gfx`，否則它們的 debug log 會消失，target 也不會縮短。一個模組拆成多個檔時，子檔用上層的 `LOG`（`module_path!()`）當 target，log 不會因拆檔而改名。
 - **錯誤處理**：不可用 `unwrap`/`expect` 處理執行期資料（網路、檔案、JSON）。一個模組失敗不能拖垮其他模組。
 - **註解與 log**：註解用英文，log 訊息用繁體中文。
 - **檢查**：`cargo fmt` 要乾淨；`cargo clippy` 在桌面與 `--target wasm32-unknown-unknown` 都不能有警告；`cargo test` 要過。
