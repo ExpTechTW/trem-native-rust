@@ -53,8 +53,8 @@ impl Drop for Open {
     }
 }
 
-/// Replace the clipboard's contents with `text`.
-pub(super) fn write(text: &str) -> Result<(), String> {
+/// Put text on the clipboard with what the system has for it.
+pub fn copy_text(text: &str) -> Result<(), String> {
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let _open = Open::new()?;
     // SAFETY: the clipboard is open on this thread. `memory` is ours until
