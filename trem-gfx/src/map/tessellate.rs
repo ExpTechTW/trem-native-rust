@@ -156,29 +156,27 @@ fn fill_layer(layer: &mvt::Layer, mesh: &mut TileMesh, use_code: bool) -> Span {
 }
 
 fn fill_feature(feature: &mvt::Feature, mesh: &mut TileMesh, use_code: bool) {
-    {
-        if feature.kind != GeomType::Polygon {
-            return;
+    if feature.kind != GeomType::Polygon {
+        return;
+    }
+    let code = if use_code {
+        feature.code.unwrap_or(0).min(u32::from(u16::MAX)) as u16
+    } else {
+        0
+    };
+    let mut rings: Vec<&Vec<(i16, i16)>> = Vec::new();
+    for part in &feature.parts {
+        if part.len() < 3 {
+            continue;
         }
-        let code = if use_code {
-            feature.code.unwrap_or(0).min(u32::from(u16::MAX)) as u16
-        } else {
-            0
-        };
-        let mut rings: Vec<&Vec<(i16, i16)>> = Vec::new();
-        for part in &feature.parts {
-            if part.len() < 3 {
-                continue;
-            }
-            if ring_area(part) > 0.0 && !rings.is_empty() {
-                fill_polygon(&rings, code, mesh);
-                rings.clear();
-            }
-            rings.push(part);
-        }
-        if !rings.is_empty() {
+        if ring_area(part) > 0.0 && !rings.is_empty() {
             fill_polygon(&rings, code, mesh);
+            rings.clear();
         }
+        rings.push(part);
+    }
+    if !rings.is_empty() {
+        fill_polygon(&rings, code, mesh);
     }
 }
 
