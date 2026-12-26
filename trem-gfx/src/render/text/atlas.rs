@@ -44,8 +44,7 @@ struct FreeRect {
 }
 
 /// Where a glyph is in the atlas, and where its image goes from the pen.
-#[derive(Clone, Copy)]
-pub struct Slot {
+struct Slot {
     x: u32,
     y: u32,
     w: u32,
@@ -57,7 +56,7 @@ pub struct Slot {
 }
 
 impl Slot {
-    pub fn fill(&self, quad: &mut GlyphQuad) {
+    fn fill(&self, quad: &mut GlyphQuad) {
         let size = SIZE as f32;
         quad.x = (quad.pen_x + self.left) as f32;
         quad.y = (quad.pen_y - self.top) as f32;
@@ -87,7 +86,7 @@ impl Atlas {
         }
     }
 
-    /// Glyphs touched from here on are this frame's, and stay in it.
+    /// Glyphs shown from here on are this frame's, and stay in it.
     pub fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
         if self.pixels.is_empty() {
@@ -95,19 +94,14 @@ impl Atlas {
         }
     }
 
-    /// Keeps a glyph for this frame; false when it is not here.
-    pub fn touch(&mut self, key: CacheKey) -> bool {
-        match self.slots.get_mut(&key) {
-            Some(slot) => {
-                slot.frame = self.frame;
-                true
-            }
-            None => false,
-        }
-    }
-
-    pub fn get(&self, key: CacheKey) -> Option<Slot> {
-        self.slots.get(&key).copied()
+    /// Points a quad at its glyph, which stays for this frame; false when it is not here.
+    pub fn show(&mut self, quad: &mut GlyphQuad) -> bool {
+        let Some(slot) = self.slots.get_mut(&quad.key) else {
+            return false;
+        };
+        slot.frame = self.frame;
+        slot.fill(quad);
+        true
     }
 
     /// Puts a glyph in, over the longest unused ones if it must. False when this frame's

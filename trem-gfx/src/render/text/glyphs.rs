@@ -45,38 +45,27 @@ impl Glyphs {
     pub fn place(&mut self, quads: &mut [GlyphQuad], fonts: &mut FontSystem) -> usize {
         self.atlas.begin_frame();
         let mut missing = Vec::new();
-        for quad in quads.iter() {
-            if !self.atlas.touch(quad.key)
+        for quad in quads.iter_mut() {
+            if !self.atlas.show(quad)
                 && !self.blank.contains(&quad.key)
                 && !missing.contains(&quad.key)
             {
                 missing.push(quad.key);
             }
         }
+        if missing.is_empty() {
+            return 0;
+        }
         // Rasterized on the workers, then placed in order: the atlas is laid out as if
         // they had come one by one.
-        let mut rebuilt = false;
         for (key, image) in rasterize(&missing, fonts, &mut self.scale) {
-            // A rebuild has placed the rest of them too.
-            if self.atlas.touch(key) {
-                continue;
-            }
-            match image.filter(has_pixels) {
-                None => {
-                    self.blank.insert(key);
-                }
-                Some(image) => {
-                    if !self.atlas.insert(key, &image) && !rebuilt {
-                        self.rebuild(quads, fonts);
-                        rebuilt = true;
-                    }
-                }
+            if !self.keep(key, image) {
+                self.rebuild(quads, fonts);
+                break;
             }
         }
-        for quad in quads.iter_mut() {
-            if let Some(slot) = self.atlas.get(quad.key) {
-                slot.fill(quad);
-            }
+        for quad in quads {
+            self.atlas.show(quad);
         }
         missing.len()
     }
@@ -92,8 +81,17 @@ impl Glyphs {
             .filter(|key| !self.blank.contains(key) && seen.insert(*key))
             .collect();
         for (key, image) in rasterize(&keys, fonts, &mut self.scale) {
-            if let Some(image) = image.filter(has_pixels) {
-                self.atlas.insert(key, &image);
+            self.keep(key, image);
+        }
+    }
+
+    /// False when this frame's glyphs leave no room for it.
+    fn keep(&mut self, key: CacheKey, image: Option<SwashImage>) -> bool {
+        match image.filter(has_pixels) {
+            Some(image) => self.atlas.insert(key, &image),
+            None => {
+                self.blank.insert(key);
+                true
             }
         }
     }
